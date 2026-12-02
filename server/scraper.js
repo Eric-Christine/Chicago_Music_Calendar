@@ -936,6 +936,112 @@ async function scrapeNavyPierDirect() {
   return events;
 }
 
+// 11. Dorian's Through The Record Shop (Wicker Park) Direct HTML parser
+async function scrapeDoriansDirect() {
+  const events = [];
+  const venue = VENUES.find((v) => v.id === 'dorians');
+  if (!venue) return events;
+  try {
+    const res = await fetch('https://throughtherecordshop.com/events/', {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+    });
+    if (!res.ok) return events;
+    const html = await res.text();
+    const cards = html.split(/<div class="column">/i).slice(1);
+
+    for (const card of cards) {
+      const linkMatch = card.match(/<a href="([^"]+)"/i);
+      const dateMatch = card.match(/<h3 class="date-time">([\s\S]*?)<\/h3>/i);
+      const titleMatch = card.match(/<h2 class="title">([\s\S]*?)<\/h2>/i);
+      const imgMatch = card.match(/class="poster-image"[^>]*src="([^"]+)"/i);
+      const descMatch = card.match(/<div class="description">([\s\S]*?)<\/div>/i);
+
+      const title = decodeEntities(titleMatch?.[1]);
+      const date = normalizeDateString(decodeEntities(dateMatch?.[1]));
+      if (!title || !date) continue;
+
+      const desc = decodeEntities(descMatch?.[1] || '');
+
+      const timeMatch =
+        desc.match(/(?:show|live|music|set)\s*(?:at|@)?\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))/i) ||
+        desc.match(/\b(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*(?:\$|free|cover|no\s+cover)/i);
+      let time = '8:00 PM';
+      if (timeMatch) {
+        const raw = timeMatch[1].replace(/\s+/g, '').toUpperCase();
+        const tm = raw.match(/^(\d{1,2})(?::(\d{2}))?(AM|PM)$/);
+        if (tm) time = `${tm[1]}:${tm[2] || '00'} ${tm[3]}`;
+      }
+
+      let price = null;
+      if (/\bfree\b|\bno\s+cover\b/i.test(desc)) {
+        price = 'Free';
+      } else {
+        const coverMatch = desc.match(/\$(\d+)(?:\s*cover)?/i);
+        if (coverMatch) price = `$${coverMatch[1]}`;
+      }
+
+      let headliner = '';
+      let support = [];
+      const hostedMatch = title.match(/(?:jazz happy hour|sound obsession|listening[^w]*party)\s*(?:w\/|with)\s*(.+)$/i);
+      if (hostedMatch) {
+        const guest = hostedMatch[1].replace(/\s+of\s+.+$/i, '').trim();
+        headliner = cleanArtistName(guest) || guest;
+      } else if (/\s+\+\s+/.test(title)) {
+        const parts = title.split(/\s+\+\s+/).map((p) => p.trim()).filter(Boolean);
+        headliner = cleanArtistName(parts[0]) || parts[0];
+        support = parts.slice(1);
+      } else {
+        headliner = cleanArtistName(title) || title;
+      }
+
+      const combined = `${title} ${desc}`.toLowerCase();
+      let genre = 'Jazz / Soul / Vinyl';
+      if (/afro[\s-]?cuban|latin|salsa|cumbia/i.test(combined)) {
+        genre = 'Latin / Afro-Cuban / Jazz';
+      } else if (/\bdj\b|vinyl|boogie|house|disco|electronic/i.test(combined) && !/\bjazz\b/i.test(combined)) {
+        genre = 'DJ / Vinyl / Funk';
+      } else if (/hip[\s-]?hop|rap|r&b/i.test(combined)) {
+        genre = 'Hip-Hop / Soul / Jazz';
+      }
+
+      const slug = (linkMatch?.[1] || '').replace(/\/$/, '').split('/').pop() || '';
+      events.push({
+        id: `dorians-${date}-${slug || headliner.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
+        title,
+        headliner,
+        support,
+        date,
+        time,
+        venueId: venue.id,
+        venueName: venue.name,
+        venueShort: venue.shortName,
+        corridor: venue.corridor,
+        neighborhood: venue.neighborhood,
+        address: venue.address,
+        distanceMiles: venue.distanceMiles,
+        lat: venue.lat,
+        lng: venue.lng,
+        venueColor: venue.color,
+        ticketUrl: linkMatch?.[1] || venue.website,
+        imageUrl: imgMatch?.[1] || null,
+        genre,
+        price,
+        ageRestriction: '21+',
+        soldOut: /sold out/i.test(`${title} ${desc}`),
+        source: "Dorian's Direct",
+        spotifyUrl: `https://open.spotify.com/search/${encodeURIComponent(headliner)}`,
+        spotifyArtistId: null,
+        spotifyTrackUrl: null,
+        previewAudioUrl: null,
+        previewTrackTitle: null,
+      });
+    }
+  } catch (err) {
+    console.error("Dorian's scrape error:", err.message);
+  }
+  return events;
+}
+
 function deduplicateEvents(allEvents) {
   const GENERIC_GENRE = /^(other|live music|undefined|music)$/i;
   const map = new Map();
@@ -1085,6 +1191,7 @@ export async function syncAllChicagoMusicEvents() {
     metroEvents,
     hideoutEvents,
     navyPierEvents,
+    doriansEvents,
   ] = await Promise.all([
     fetchTicketmasterEvents(),
     fetchDiceEvents(),
@@ -1096,6 +1203,7 @@ export async function syncAllChicagoMusicEvents() {
     scrapeMetroDirect(),
     scrapeHideoutDirect(),
     scrapeNavyPierDirect(),
+    scrapeDoriansDirect(),
   ]);
 
   const rawTotal =
@@ -1108,7 +1216,8 @@ export async function syncAllChicagoMusicEvents() {
     whistlerEvents.length +
     metroEvents.length +
     hideoutEvents.length +
-    navyPierEvents.length;
+    navyPierEvents.length +
+    doriansEvents.length;
 
   const deduped = deduplicateEvents([
     ...tmEvents,
@@ -1121,6 +1230,7 @@ export async function syncAllChicagoMusicEvents() {
     ...metroEvents,
     ...hideoutEvents,
     ...navyPierEvents,
+    ...doriansEvents,
   ]);
 
   // Venue calendars also list closures and private rentals, which aren't shows
@@ -1152,6 +1262,7 @@ export async function syncAllChicagoMusicEvents() {
       metroDirect: metroEvents.length,
       hideoutDirect: hideoutEvents.length,
       navyPierDirect: navyPierEvents.length,
+      doriansDirect: doriansEvents.length,
       rawTotal,
       uniqueEvents: enriched.length,
     },
