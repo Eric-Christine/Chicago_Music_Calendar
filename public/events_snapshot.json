@@ -1,6 +1,6 @@
 {
-  "lastSyncedAt": "2026-12-02T01:05:02.136Z",
-  "startedAt": "2026-12-02T01:04:53.178Z",
+  "lastSyncedAt": "2026-12-02T01:36:30.464Z",
+  "startedAt": "2026-12-02T01:36:24.757Z",
   "horizon": {
     "startDate": "2026-12-01",
     "endDate": "2027-12-01",
@@ -13,7 +13,7 @@
     "maxRadiusMiles": 10
   },
   "sourceBreakdown": {
-    "ticketmasterAndTicketWeb": 561,
+    "ticketmasterAndTicketWeb": 559,
     "diceFm": 218,
     "radiusDirect": 20,
     "lincolnHallSchubasDirect": 151,
@@ -24,8 +24,8 @@
     "hideoutDirect": 96,
     "navyPierDirect": 31,
     "doriansDirect": 17,
-    "rawTotal": 1219,
-    "uniqueEvents": 1087
+    "rawTotal": 1217,
+    "uniqueEvents": 1085
   },
   "venues": [
     {
@@ -714,74 +714,6 @@
       "spotifyTrackUrl": null,
       "previewAudioUrl": null,
       "previewTrackTitle": null
-    },
-    {
-      "id": "tm-vv1A7Zkf6GkeiVW-s",
-      "title": "Genevieve Artadi ft. Louis Cole & Chiquita Magic",
-      "headliner": "Genevieve Artadi",
-      "support": [
-        "District 97"
-      ],
-      "date": "2026-12-01",
-      "time": "7:30 PM",
-      "venueId": "garcias-chicago",
-      "venueName": "Garcia's Chicago",
-      "venueShort": "Garcia's",
-      "corridor": "West Town / Fulton",
-      "neighborhood": "West Loop",
-      "address": "1001 W Washington Blvd, Chicago, IL 60607",
-      "distanceMiles": 2.2,
-      "lat": 41.8831,
-      "lng": -87.6527,
-      "venueColor": "#be185d",
-      "ticketUrl": "https://www.ticketmaster.com/genevieve-artadi-ft-louis-cole-chiquita-chicago-illinois-12-01-2026/event/04006507ACD3D871",
-      "imageUrl": "https://s1.ticketm.net/dam/a/f99/d9cec65b-1c07-4b8c-a3d4-a2d551e5ef99_TABLET_LANDSCAPE_LARGE_16_9.jpg",
-      "genre": "Electro Pop",
-      "price": null,
-      "ageRestriction": "21+",
-      "soldOut": false,
-      "source": "Ticketmaster / TicketWeb",
-      "spotifyUrl": "https://open.spotify.com/search/Genevieve%20Artadi",
-      "spotifyArtistId": null,
-      "spotifyTrackUrl": null,
-      "previewAudioUrl": null,
-      "previewTrackTitle": "Genevieve Artadi – Godzillaaaa",
-      "previewTrackId": 1004347472,
-      "artistFans": 1255
-    },
-    {
-      "id": "tm-Z7r9jZ1AAekvS",
-      "title": "Lucy Bedroque w/ pinponpanpon",
-      "headliner": "Lucy Bedroque",
-      "support": [
-        "pinponpanpon"
-      ],
-      "date": "2026-12-01",
-      "time": "7:30 PM",
-      "venueId": "lincoln-hall",
-      "venueName": "Lincoln Hall",
-      "venueShort": "Lincoln Hall",
-      "corridor": "North Side / Lakeview",
-      "neighborhood": "Lincoln Park",
-      "address": "2424 N Lincoln Ave, Chicago, IL 60614",
-      "distanceMiles": 2,
-      "lat": 41.9261,
-      "lng": -87.6498,
-      "venueColor": "#3b82f6",
-      "ticketUrl": "https://www.ticketmaster.com/event/Z7r9jZ1AAekvS",
-      "imageUrl": "https://s1.ticketm.net/dam/c/f51/ee785ed6-f806-4195-98f4-69f67e09df51_106201_TABLET_LANDSCAPE_16_9.jpg",
-      "genre": "Live Music",
-      "price": null,
-      "ageRestriction": "18+ / All Ages",
-      "soldOut": false,
-      "source": "Ticketmaster / TicketWeb",
-      "spotifyUrl": "https://open.spotify.com/search/Lucy%20Bedroque",
-      "spotifyArtistId": null,
-      "spotifyTrackUrl": null,
-      "previewAudioUrl": null,
-      "previewTrackTitle": "Lucy Bedroque – How to Pretend",
-      "previewTrackId": 4052646431,
-      "artistFans": 3959
     },
     {
       "id": "tm-Z7r9jZ1AAZfJk",
