@@ -988,7 +988,7 @@ export function deduplicateEvents(allEvents) {
 
 // Venue calendars also list closures, private rentals, exhibits and add-ons, which aren't shows
 const NOT_A_SHOW =
-  /^(we are |we're )?closed\b|we are closed|private (event|rental|party)|\[private\]|pop-up box office|opening reception|^parking\b|parking pass|new years? eve package|^tbd\b/i;
+  /^(we are |we're )?closed\b|we are closed|private (event|rental|party)|\[private\]|pop-up box office|opening reception|^parking\b|parking pass|new years? eve package|^tbd\b|^\W*cancell?ed\b/i;
 const MULTI_DAY_PASS = /\b((\d|two|three)[\s-]?day|weekend|quantum|festival|season)\b.*\bpass\b/i;
 
 // A weekly residency can be listed a year out; past this window it only buries one-off shows
@@ -1006,6 +1006,31 @@ export function dropNonShows(events) {
     if (MULTI_DAY_PASS.test(ev.title) && daysWithShows.has(`${ev.venueId}|${ev.date}`)) return false;
     return counts.get(seriesKey(ev)) < RESIDENCY_MIN_DATES || ev.date <= cutoff;
   });
+}
+
+// Ticketmaster keeps selling the old room after a show moves, so the same night turns up twice.
+// The old listing either says so in its title or is missing from that venue's own calendar.
+const MOVED_TO = /\W*\bmoved to (the )?[^*\-–]+(\*|\s[-–]\s|$)\s*/i;
+
+export function dropMovedShows(events) {
+  const hasOwnCalendar = new Set(events.filter((e) => / Direct\b/.test(e.source)).map((e) => e.venueId));
+  const night = (ev) => `${ev.date}|${nameKey(ev.headliner)}`;
+  const venuesByNight = new Map();
+  for (const ev of events) {
+    if (!nameKey(ev.headliner)) continue;
+    if (!venuesByNight.has(night(ev))) venuesByNight.set(night(ev), new Set());
+    venuesByNight.get(night(ev)).add(ev.venueId);
+  }
+  return events
+    .filter((ev) => {
+      if ((venuesByNight.get(night(ev))?.size || 0) < 2) return true;
+      if (MOVED_TO.test(ev.title)) return false;
+      return !(ev.source === TM_SOURCE && hasOwnCalendar.has(ev.venueId));
+    })
+    .map((ev) => {
+      const title = ev.title.replace(MOVED_TO, '').trim();
+      return title && title !== ev.title ? { ...ev, title } : ev;
+    });
 }
 
 // When a source is down, keep showing what it last reported instead of emptying the venue,
@@ -1173,7 +1198,7 @@ export async function syncAllChicagoMusicEvents() {
   const polished = [...results.flatMap((r) => r.events), ...carried]
     .filter((ev) => ev.date >= startDate && ev.date <= endDate)
     .map(polishEvent);
-  const shows = dropNonShows(deduplicateEvents(polished));
+  const shows = dropMovedShows(dropNonShows(deduplicateEvents(polished)));
 
   const enriched = await enrichArtistsWithPreviews(shows);
 

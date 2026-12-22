@@ -104,6 +104,11 @@ async function opendate(venueId, source, origin, genre) {
 
 // --- Rockhouse Partners (RHP) WordPress plugin: Metro, Smart Bar, GMan Tavern, Buddy Guy's ---
 
+const RHP_ROOMS = {
+  metro: /^(metro|top-note|all-building)/,
+  'smart-bar': /^(smart-?bar|all-building)/,
+};
+
 function parseRhpCards(html, venueId, source, genre) {
   const events = [];
   const cards = html.split(/class\s*=\s*"col-12 eventWrapper rhpSingleEvent/i).slice(1);
@@ -112,6 +117,9 @@ function parseRhpCards(html, venueId, source, genre) {
     const title = pick(/id\s*=\s*"eventTitle"[^>]*title="([^"]+)"/i);
     const date = normalizeDateString(pick(/singleEventDate[^>]*>([\s\S]*?)<\/div>/i));
     if (!title || !date) continue;
+    // Metro, Smart Bar and GMan share an owner and cross-list; the link names the room
+    const room = card.match(/id\s*=\s*"eventTitle"[^>]*href="[^"]*\/event\/[^/"]+\/([^/"]+)\//i)?.[1];
+    if (RHP_ROOMS[venueId] && room && !RHP_ROOMS[venueId].test(room)) continue;
     const text = decodeEntities(card);
     events.push(
       makeEvent(venueId, source, {
