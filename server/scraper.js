@@ -20,6 +20,15 @@ const CACHE_FILE = path.join(__dirname, 'events_cache.json');
 const TM_SOURCE = 'Ticketmaster / TicketWeb';
 const ARTIST_CACHE_FILE = path.join(__dirname, 'artist_cache.json');
 
+function saysFree(ev) {
+  const notes = `${ev.info || ''} ${ev.pleaseNote || ''}`;
+  return (
+    /\bfree (mon|tues|wednes|thurs|fri|satur|sun)day\b/i.test(ev.name) ||
+    /\bfree,? (show|admission|event|concert|all[- ]ages)\b|\bfree entry\b(?! for)|\/ free\b|\bno cover\b/i.test(notes) ||
+    /\bFREE!/.test(`${ev.name} ${notes}`)
+  );
+}
+
 // 1. Ticketmaster & TicketWeb Discovery API (paginated across the next 12 months)
 // Ticketmaster answers a venueId query with events filed under other ids for the same room, so
 // ids in the response can't be trusted to identify a venue. One request per venue keeps every
@@ -95,8 +104,11 @@ async function fetchTicketmasterEvents(failedVenueIds) {
               'Live Music';
 
             const priceRange = ev.priceRanges?.[0];
-            const priceStr = priceRange
-              ? `$${Math.round(priceRange.min)}${priceRange.max && priceRange.max !== priceRange.min ? `–$${Math.round(priceRange.max)}` : ''}`
+            // TicketWeb venues report $0 for any price they haven't shared, so $0 alone isn't "Free"
+            const priceStr = priceRange?.max
+              ? `$${Math.round(priceRange.min)}${priceRange.max !== priceRange.min ? `–$${Math.round(priceRange.max)}` : ''}`
+              : priceRange && saysFree(ev)
+              ? 'Free'
               : null;
 
             const publicSale = ev.sales?.public?.startDateTime;
