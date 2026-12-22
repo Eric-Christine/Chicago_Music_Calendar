@@ -123,7 +123,7 @@ export function SpotifySyncModal({
           <div>
             <span className="filter-label" style={{ paddingTop: 0, color: '#4ade80' }}>
               <Sparkles size={12} style={{ verticalAlign: '-1px', marginRight: 4 }} />
-              Spotify &amp; Personal Recommendations
+              Your taste
             </span>
             <h3>Find shows you’ll love in Chicago</h3>
           </div>
@@ -201,7 +201,7 @@ export function SpotifySyncModal({
               className={tab === 'spotify' ? 'active' : ''}
               onClick={() => setTab('spotify')}
             >
-              <Headphones size={14} /> Connect Spotify Account
+              <Headphones size={14} /> Use Spotify
             </button>
             <button
               type="button"
@@ -210,7 +210,7 @@ export function SpotifySyncModal({
               className={tab === 'quick' ? 'active' : ''}
               onClick={() => setTab('quick')}
             >
-              <Sparkles size={14} /> Quick Artist Taste (No Login)
+              <Sparkles size={14} /> Type in artists
             </button>
           </div>
 
@@ -226,10 +226,10 @@ export function SpotifySyncModal({
           {tab === 'spotify' && (
             <form onSubmit={handleConnectSpotify} className="spotify-pane">
               <p className="modal-desc">
-                Connect your Spotify account via secure OAuth PKCE (read-only) to pull your{' '}
-                <strong>Top Artists</strong> (4 weeks, 6 months &amp; all time),{' '}
-                <strong>Followed Artists</strong>, and <strong>Top Genres</strong>—then automatically
-                match them plus similar artists against the next 12 months of Chicago shows.
+                Log in and we’ll look up your <strong>top artists</strong>,{' '}
+                <strong>followed artists</strong> and <strong>favorite genres</strong>, then find
+                their Chicago shows, and similar acts, over the next 12 months. Read-only: nothing
+                in your Spotify account changes.
               </p>
 
               {!hasBuiltInClientId && (
@@ -280,7 +280,7 @@ export function SpotifySyncModal({
 
               <div className="modal-footer">
                 <span className="modal-hint">
-                  Tokens stay in your browser’s local storage and are never sent to a third-party server.
+                  Your login stays in this browser and goes only to Spotify.
                 </span>
                 <button
                   type="submit"

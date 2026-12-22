@@ -7,7 +7,7 @@
   --border-strong: rgba(255, 255, 255, 0.18);
   --text-primary: #f5f5f7;
   --text-secondary: #a3a3b5;
-  --text-muted: #6f6f85;
+  --text-muted: #9191a8;
   --accent: #ff7a1a;
   --accent-soft: #ffb37a;
   --accent-spotify: #1db954;
@@ -464,16 +464,6 @@ button {
   cursor: pointer;
 }
 
-.venue-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 12px;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
 .venue-chip {
   display: inline-flex;
   align-items: center;
@@ -518,6 +508,85 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+/* Date shortcuts stay visible; everything else can fold away on phones */
+.quick-row,
+.quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.filters-toggle {
+  display: none;
+}
+
+.filters-count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #1a0d02;
+  font-size: 0.72rem;
+  line-height: 20px;
+  text-align: center;
+}
+
+.filter-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.venue-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 14px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.venue-picker > .text-input {
+  width: 100%;
+  min-height: 40px;
+  max-width: 320px;
+  flex-shrink: 0;
+}
+
+.venue-group h3 {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 7px;
+}
+
+.venue-group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.venue-picker-none {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.show-billing {
+  font-size: 0.82rem;
+  color: var(--text-primary);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.show-actions .btn.btn-add-cal {
+  flex: 0 0 40px;
+  padding: 7px;
+}
+
 /* Main Content Layout */
 .main-workspace {
   display: grid;
@@ -535,7 +604,8 @@ button {
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  overflow: hidden;
+  /* clip rounds the corners without breaking the sticky day headers inside */
+  overflow: clip;
 }
 
 .calendar-nav {
@@ -1106,6 +1176,10 @@ button {
   border-color: rgba(255, 255, 255, 0.4);
 }
 
+.leaflet-container:not(.show-venue-names) .map-venue-tag:not(.is-active) {
+  display: none;
+}
+
 /* Ward 1 Center Pulse */
 .map-ward-marker {
   background: transparent;
@@ -1424,12 +1498,70 @@ button {
     padding: 4px 0 20px;
   }
 
-  .hero-subtitle {
-    font-size: 0.95rem;
+  /* The first screen belongs to the listings, not the masthead */
+  .hero-eyebrow,
+  .hero-subtitle,
+  .hero-stats {
+    display: none;
   }
 
-  .hero-stats {
+  .hero h1 {
+    margin-top: 0;
+    font-size: 1.7rem;
+  }
+
+  .hero-actions {
+    margin-top: 12px;
     gap: 8px;
+  }
+
+  .hero-actions .btn {
+    padding: 8px 11px;
+    font-size: 0.8rem;
+  }
+
+  .hero-actions .btn-export span {
+    display: none;
+  }
+
+  .hero-updated {
+    flex-basis: 100%;
+  }
+
+  .quick-row {
+    margin: 0;
+    gap: 10px;
+  }
+
+  .quick-chips {
+    flex-wrap: nowrap;
+    width: 100%;
+    overflow-x: auto;
+    padding: 2px 14px;
+    scrollbar-width: none;
+  }
+
+  .quick-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .filters-toggle {
+    display: inline-flex;
+    margin: 0 14px;
+    flex: 1;
+  }
+
+  .filter-panel {
+    display: none;
+    gap: 12px;
+  }
+
+  .filter-panel.open {
+    display: flex;
+  }
+
+  .venue-picker {
+    margin: 0 14px;
   }
 
   .stat {
@@ -1454,8 +1586,7 @@ button {
   }
 
   .toolbar-top,
-  .filter-summary,
-  .venue-chips {
+  .filter-summary {
     margin: 0 14px;
   }
 
@@ -1482,6 +1613,11 @@ button {
     padding: 0 14px;
   }
 
+  .modal-card .filter-label,
+  .modal-header .filter-label {
+    padding: 0;
+  }
+
   .chip-row {
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -1506,11 +1642,6 @@ button {
 
   .distance-control input {
     width: 110px;
-  }
-
-  .venue-chips {
-    max-height: 240px;
-    overflow-y: auto;
   }
 
   .venue-chip {
@@ -1629,6 +1760,10 @@ button {
   background: var(--accent-spotify);
   border-color: var(--accent-spotify);
   color: #04130a;
+}
+
+.btn-spotify-solid svg {
+  color: inherit !important;
 }
 
 .btn-spotify-solid:hover {
@@ -2002,6 +2137,8 @@ button {
 }
 
 .text-input {
+  appearance: none;
+  -webkit-appearance: none;
   width: 100%;
   height: 42px;
   padding: 0 12px;

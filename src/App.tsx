@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar as CalendarIcon,
+  CalendarPlus,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -17,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Ticket,
@@ -64,7 +66,7 @@ export interface MusicEvent {
   headliner: string;
   support: string[];
   date: string; // YYYY-MM-DD
-  time: string;
+  time: string | null; // null when the venue hasn't published one
   venueId: string;
   venueName: string;
   venueShort: string;
@@ -78,8 +80,9 @@ export interface MusicEvent {
   ticketUrl: string;
   imageUrl: string | null;
   genre: string;
+  genreIsVenueDefault?: boolean; // the room's usual genre, not the act's own
   price: string | null;
-  ageRestriction: string;
+  ageRestriction: string | null;
   soldOut: boolean;
   source: string;
   spotifyUrl: string;
@@ -108,14 +111,55 @@ interface CalendarPayload {
 type ViewMode = 'month' | 'agenda' | 'foryou' | 'radar';
 type PreviewStatus = 'idle' | 'loading' | 'playing' | 'error';
 
-const CORRIDORS = [
-  'ALL',
-  'Salt Shed / Elston',
-  'Milwaukee Ave Corridor',
-  'Radius / Pilsen / South',
-  'West Town / Fulton',
-  'North Side / Lakeview',
+type WhenFilter = 'any' | 'tonight' | 'tomorrow' | 'weekend' | 'week';
+
+const WHEN_OPTIONS: Array<{ id: WhenFilter; label: string }> = [
+  { id: 'tonight', label: 'Tonight' },
+  { id: 'tomorrow', label: 'Tomorrow' },
+  { id: 'weekend', label: 'This weekend' },
+  { id: 'week', label: 'Next 7 days' },
 ];
+
+function addDays(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+/** Inclusive date range for a "when" chip. A weekend runs Friday to Sunday. */
+function whenRange(when: WhenFilter, today: string): [string, string] | null {
+  if (when === 'any') return null;
+  if (when === 'tonight') return [today, today];
+  if (when === 'tomorrow') return [addDays(today, 1), addDays(today, 1)];
+  if (when === 'week') return [today, addDays(today, 6)];
+  const [y, m, d] = today.split('-').map(Number);
+  const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  if (weekday === 0) return [today, today];
+  const toFriday = Math.max(0, 5 - weekday);
+  return [addDays(today, toFriday), addDays(today, 7 - weekday)];
+}
+
+// Filters live in the address bar so a view can be bookmarked, shared and survives a reload
+function readUrlState() {
+  const params = new URLSearchParams(window.location.search);
+  const list = (key: string) => (params.get(key) || '').split(',').filter(Boolean);
+  const view = params.get('view');
+  const when = params.get('when');
+  const distance = Number(params.get('within'));
+  return {
+    view: (['agenda', 'foryou', 'radar'].includes(view || '') ? view : 'month') as ViewMode,
+    when: (WHEN_OPTIONS.some((o) => o.id === when) ? when : 'any') as WhenFilter,
+    free: params.get('free') === '1',
+    genres: list('genre').filter((id) => genreFamily(id).id === id),
+    venues: list('venue'),
+    area: params.get('area') || 'ALL',
+    q: params.get('q') || '',
+    within: distance >= 1 && distance <= 10 ? distance : 10,
+  };
+}
+
+function normalizeForCompare(text: string) {
+  return text.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const AGENDA_PAGE_DAYS = 14;
@@ -238,6 +282,9 @@ function ShowCard({
   onToggleEmbed,
   onToggleGenre,
 }: ShowCardProps) {
+  // Show the event's own name when the headliner alone hides it ("Chicago Symphony Orchestra")
+  const billing =
+    !normalizeForCompare(ev.title).startsWith(normalizeForCompare(ev.headliner)) ? ev.title : null;
   return (
     <article
       className={`show-card ${match ? `show-card-match-${match.kind}` : ''}`}
@@ -258,9 +305,10 @@ function ShowCard({
         <ShowThumb ev={ev} />
         <div className="show-card-text">
           <div className="show-headline">{ev.headliner}</div>
+          {billing && <div className="show-billing">{billing}</div>}
           {ev.support.length > 0 && <div className="show-support">w/ {ev.support.join(', ')}</div>}
           <div className="show-venue">
-            {ev.venueName} <span>· {ev.time}</span>
+            {ev.venueName} <span>· {ev.time || 'See tickets for time'}</span>
           </div>
         </div>
       </div>
@@ -338,6 +386,16 @@ function ShowCard({
         <a className="btn btn-primary" href={ev.ticketUrl} target="_blank" rel="noreferrer">
           <Ticket size={14} /> Tickets
         </a>
+        <button
+          className="btn btn-icon btn-add-cal"
+          aria-label={`Add ${ev.headliner} to my calendar`}
+          title="Add to my calendar"
+          onClick={() =>
+            downloadFilteredIcs([ev], ev.headliner, `${normalizeForCompare(ev.headliner).slice(0, 40) || 'show'}.ics`)
+          }
+        >
+          <CalendarPlus size={15} />
+        </button>
       </div>
     </article>
   );
@@ -348,15 +406,20 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const today = useMemo(chicagoToday, []);
+  const initial = useMemo(readUrlState, []);
 
   // Filters
-  const [selectedCorridor, setSelectedCorridor] = useState<string>('ALL');
-  const [selectedVenueIds, setSelectedVenueIds] = useState<string[]>([]);
-  const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
-  const [maxDistance, setMaxDistance] = useState<number>(10);
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [viewMode, setViewMode] = useState<ViewMode>('month');
+  const [selectedCorridor, setSelectedCorridor] = useState<string>(initial.area);
+  const [selectedVenueIds, setSelectedVenueIds] = useState<string[]>(initial.venues);
+  const [selectedGenres, setSelectedGenres] = useState<string[]>(initial.genres);
+  const [maxDistance, setMaxDistance] = useState<number>(initial.within);
+  const [searchQuery, setSearchQuery] = useState<string>(initial.q);
+  const [viewMode, setViewMode] = useState<ViewMode>(initial.view);
+  const [when, setWhen] = useState<WhenFilter>(initial.when);
+  const [freeOnly, setFreeOnly] = useState(initial.free);
+  const [filtersOpen, setFiltersOpen] = useState(false); // phones only; always open on wider screens
   const [venuesOpen, setVenuesOpen] = useState(false);
+  const [venueQuery, setVenueQuery] = useState('');
   const [agendaDays, setAgendaDays] = useState(AGENDA_PAGE_DAYS);
 
   const [currentMonth, setCurrentMonth] = useState<{ year: number; month: number }>(() => {
@@ -404,6 +467,41 @@ export default function App() {
       if (syncPollTimerRef.current) window.clearTimeout(syncPollTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    const current = new URLSearchParams(window.location.search);
+    // Leave Spotify's login response alone until it has been read
+    if (current.has('code') || current.has('error')) return;
+    const params = new URLSearchParams();
+    if (viewMode !== 'month') params.set('view', viewMode);
+    if (when !== 'any') params.set('when', when);
+    if (freeOnly) params.set('free', '1');
+    if (selectedGenres.length) params.set('genre', selectedGenres.join(','));
+    if (selectedVenueIds.length) params.set('venue', selectedVenueIds.join(','));
+    if (selectedCorridor !== 'ALL') params.set('area', selectedCorridor);
+    if (maxDistance < 10) params.set('within', String(maxDistance));
+    if (searchQuery.trim()) params.set('q', searchQuery.trim());
+    const query = params.toString().replace(/%2C/g, ',');
+    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
+  }, [viewMode, when, freeOnly, selectedGenres, selectedVenueIds, selectedCorridor, maxDistance, searchQuery]);
+
+  // Dialogs close on Escape and hold the page still behind them
+  const dialogOpen = Boolean(listEditor) || spotifyOpen;
+  useEffect(() => {
+    if (!dialogOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setListEditor(null);
+      setSpotifyOpen(false);
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [dialogOpen]);
 
   async function loadCalendarData() {
     try {
@@ -581,6 +679,18 @@ export default function App() {
     setSelectedGenres([]);
     setMaxDistance(10);
     setSearchQuery('');
+    setWhen('any');
+    setFreeOnly(false);
+    setVenueQuery('');
+  }
+
+  function chooseWhen(next: WhenFilter) {
+    const value = when === next ? 'any' : next;
+    setWhen(value);
+    // A few days read better as a list than as a mostly empty month
+    if (value !== 'any' && viewMode === 'month') setViewMode('agenda');
+    const range = whenRange(value, today);
+    if (range) goToDate(range[0]);
   }
 
   function applyVenueList(list: VenueList) {
@@ -641,7 +751,11 @@ export default function App() {
     () => (data?.events || []).filter((ev) => ev.date >= today && ev.date <= horizonEnd),
     [data, today, horizonEnd]
   );
-  const horizonMonths = useMemo(() => buildHorizonMonths(today, horizonEnd), [today, horizonEnd]);
+  const horizonMonths = useMemo(() => {
+    // The window ends mid-month a year out; skip that partial month until something is listed in it
+    const last = upcomingEvents.reduce((max, ev) => (ev.date > max ? ev.date : max), addMonthsToDateStr(today, 11));
+    return buildHorizonMonths(today, last);
+  }, [today, upcomingEvents]);
 
   const tasteIndex = useMemo(() => buildTasteIndex(tasteProfile), [tasteProfile]);
   const matchById = useMemo(() => {
@@ -653,6 +767,11 @@ export default function App() {
     }
     return map;
   }, [upcomingEvents, tasteIndex]);
+  // Sharing a broad genre is a weak signal: it ranks the For you tab but doesn't badge every listing
+  const strongMatchById = useMemo(
+    () => new Map([...matchById].filter(([, m]) => m.kind !== 'genre')),
+    [matchById]
+  );
   const exactMatchTotal = useMemo(
     () => [...matchById.values()].filter((m) => m.kind === 'exact').length,
     [matchById]
@@ -674,6 +793,8 @@ export default function App() {
     );
   }, [venueLists, selectedVenueIds]);
 
+  const corridors = useMemo(() => [...new Set((data?.venues || []).map((v) => v.corridor))], [data]);
+
   const filteredVenues = useMemo(() => {
     if (!data?.venues) return [];
     return data.venues.filter((v) => {
@@ -683,6 +804,18 @@ export default function App() {
     });
   }, [data, selectedCorridor, maxDistance]);
 
+  const venueGroups = useMemo(() => {
+    const q = venueQuery.trim().toLowerCase();
+    return corridors
+      .map((corridor) => ({
+        corridor,
+        venues: filteredVenues
+          .filter((v) => v.corridor === corridor && `${v.name} ${v.neighborhood}`.toLowerCase().includes(q))
+          .sort((a, b) => a.shortName.localeCompare(b.shortName)),
+      }))
+      .filter((g) => g.venues.length > 0);
+  }, [corridors, filteredVenues, venueQuery]);
+
   // Counts on genre and venue chips ignore that chip group's own selection,
   // so they show what picking another option would add
   const { filteredEvents, mapEvents, genreCounts, venueCounts } = useMemo(() => {
@@ -691,10 +824,13 @@ export default function App() {
     const mapEvents: MusicEvent[] = [];
     const genreCounts: Record<string, number> = {};
     const venueCounts: Record<string, number> = {};
+    const range = whenRange(when, today);
 
     for (const ev of upcomingEvents) {
       if (selectedCorridor !== 'ALL' && ev.corridor !== selectedCorridor) continue;
       if (ev.distanceMiles > maxDistance) continue;
+      if (range && (ev.date < range[0] || ev.date > range[1])) continue;
+      if (freeOnly && ev.price !== 'Free') continue;
       const families = genreFamilyIds(ev.genre);
       if (q) {
         const haystack = [
@@ -722,7 +858,7 @@ export default function App() {
       if (venueOk && genreOk) filtered.push(ev);
     }
     return { filteredEvents: filtered, mapEvents, genreCounts, venueCounts };
-  }, [upcomingEvents, selectedCorridor, selectedVenueIds, selectedGenres, maxDistance, searchQuery]);
+  }, [upcomingEvents, selectedCorridor, selectedVenueIds, selectedGenres, maxDistance, searchQuery, when, freeOnly, today]);
 
   // Group events by YYYY-MM-DD, with shows matching the taste profile first
   const eventsByDate = useMemo(() => {
@@ -731,13 +867,13 @@ export default function App() {
       if (!map[ev.date]) map[ev.date] = [];
       map[ev.date].push(ev);
     }
-    if (matchById.size > 0) {
+    if (strongMatchById.size > 0) {
       for (const day of Object.values(map)) {
-        day.sort((a, b) => (matchById.get(b.id)?.score || 0) - (matchById.get(a.id)?.score || 0));
+        day.sort((a, b) => (strongMatchById.get(b.id)?.score || 0) - (strongMatchById.get(a.id)?.score || 0));
       }
     }
     return map;
-  }, [filteredEvents, matchById]);
+  }, [filteredEvents, strongMatchById]);
 
   const monthCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -808,8 +944,9 @@ export default function App() {
       });
     }
 
-    return cells;
-  }, [currentMonth]);
+    // Weeks that are entirely over only push tonight down the page.
+    return cells.filter((_, i) => cells[i - (i % 7) + 6].dateStr >= today);
+  }, [currentMonth, today]);
 
   const selectedDayEvents = eventsByDate[selectedDate] || [];
   const nextDateWithShows = sortedDates.find((d) => d > selectedDate) || sortedDates[0];
@@ -824,7 +961,16 @@ export default function App() {
     selectedVenueIds.length +
     (selectedCorridor !== 'ALL' ? 1 : 0) +
     (maxDistance < 10 ? 1 : 0) +
-    (searchQuery.trim() ? 1 : 0);
+    (searchQuery.trim() ? 1 : 0) +
+    (when !== 'any' ? 1 : 0) +
+    (freeOnly ? 1 : 0);
+
+  // Filters tucked inside the collapsible panel on phones
+  const panelFilterCount =
+    selectedGenres.length +
+    (selectedVenueIds.length > 0 ? 1 : 0) +
+    (selectedCorridor !== 'ALL' ? 1 : 0) +
+    (maxDistance < 10 ? 1 : 0);
 
   const currentMonthKey = `${currentMonth.year}-${String(currentMonth.month + 1).padStart(2, '0')}`;
   const atFirstMonth = currentMonthKey <= (horizonMonths[0]?.key || '');
@@ -895,12 +1041,12 @@ export default function App() {
             Chicago Live Music <em>Calendar</em>
           </h1>
           <p className="hero-subtitle">
-            Who’s playing every night at the Salt Shed, along Milwaukee Ave, Radius, Empty Bottle,
-            Thalia Hall, Metro and {Math.max(0, data.venues.length - 6)} more stages.
+            Every show at {data.venues.length} stages, from the Salt Shed, Empty Bottle and Thalia Hall to the
+            Green Mill, Kingston Mines and the United Center.
           </p>
           <div className="hero-actions">
             <button
-              className="btn btn-primary"
+              className="btn"
               onClick={handleManualSync}
               disabled={syncing}
               title={
@@ -917,21 +1063,27 @@ export default function App() {
               onClick={() => (tasteProfile ? setViewMode('foryou') : setSpotifyOpen(true))}
             >
               <Sparkles size={15} />
-              {tasteProfile ? `For you · ${matchById.size}` : 'Match my Spotify'}
+              {tasteProfile ? `For you · ${strongMatchById.size}` : 'Match my Spotify'}
             </button>
             {activeFilterCount > 0 ? (
-              <button className="btn" onClick={exportFilteredIcs} disabled={filteredEvents.length === 0}>
+              <button
+                className="btn btn-export"
+                aria-label={`Export ${filteredEvents.length} shows to a calendar file`}
+                onClick={exportFilteredIcs}
+                disabled={filteredEvents.length === 0}
+              >
                 <Download size={15} />
-                Export {filteredEvents.length} shows
+                <span>Export {filteredEvents.length} shows</span>
               </button>
             ) : (
               <a
-                className="btn"
+                className="btn btn-export"
+                aria-label="Export all shows to a calendar file"
                 href={IS_STATIC ? `${BASE}calendar.ics` : `${BASE}api/calendar.ics`}
                 download="chicago-ward1-music.ics"
               >
                 <Download size={15} />
-                Export .ics
+                <span>Export .ics</span>
               </a>
             )}
             <span className="hero-updated">
@@ -1052,6 +1204,38 @@ export default function App() {
           </div>
         </div>
 
+        <div className="quick-row">
+          <div className="quick-chips" role="group" aria-label="When">
+            {WHEN_OPTIONS.map((o) => (
+              <button
+                key={o.id}
+                className={`pill ${when === o.id ? 'active' : ''}`}
+                aria-pressed={when === o.id}
+                onClick={() => chooseWhen(o.id)}
+              >
+                {o.label}
+              </button>
+            ))}
+            <button
+              className={`pill ${freeOnly ? 'active' : ''}`}
+              aria-pressed={freeOnly}
+              onClick={() => setFreeOnly((f) => !f)}
+            >
+              Free
+            </button>
+          </div>
+          <button
+            className={`btn filters-toggle ${filtersOpen ? 'open' : ''}`}
+            aria-expanded={filtersOpen}
+            aria-controls="filter-panel"
+            onClick={() => setFiltersOpen((o) => !o)}
+          >
+            <SlidersHorizontal size={15} /> {filtersOpen ? 'Hide filters' : 'More filters'}
+            {panelFilterCount > 0 && <span className="filters-count">{panelFilterCount}</span>}
+          </button>
+        </div>
+
+        <div id="filter-panel" className={`filter-panel ${filtersOpen ? 'open' : ''}`}>
         <div className="filter-group">
           <span className="filter-label">Genre</span>
           <div className="chip-row">
@@ -1079,7 +1263,7 @@ export default function App() {
         <div className="filter-group">
           <span className="filter-label">Area</span>
           <div className="chip-row">
-            {CORRIDORS.map((corr) => (
+            {['ALL', ...corridors].map((corr) => (
               <button
                 key={corr}
                 className={`pill ${selectedCorridor === corr ? 'active' : ''}`}
@@ -1165,25 +1349,42 @@ export default function App() {
         </div>
 
         {venuesOpen && (
-          <div className="venue-chips">
-            {filteredVenues.map((v) => {
-              const active = selectedVenueIds.includes(v.id);
-              return (
-                <button
-                  key={v.id}
-                  className={`venue-chip ${active ? 'active' : ''}`}
-                  aria-pressed={active}
-                  onClick={() => toggleVenueFilter(v.id)}
-                  title={`${v.name} • ${v.address} (${v.distanceMiles} mi from Ward 1)`}
-                >
-                  <span className="dot" style={{ backgroundColor: v.color }} />
-                  {v.shortName}
-                  <span className="count">{venueCounts[v.id] || 0}</span>
-                </button>
-              );
-            })}
+          <div className="venue-picker">
+            <input
+              type="search"
+              className="text-input text-input-sm"
+              placeholder={`Find one of ${filteredVenues.length} venues`}
+              aria-label="Find a venue"
+              value={venueQuery}
+              onChange={(e) => setVenueQuery(e.target.value)}
+            />
+            {venueGroups.length === 0 && <p className="venue-picker-none">No venue matches “{venueQuery}”.</p>}
+            {venueGroups.map((group) => (
+              <div key={group.corridor} className="venue-group">
+                <h3>{group.corridor}</h3>
+                <div className="venue-group-chips">
+                  {group.venues.map((v) => {
+                    const active = selectedVenueIds.includes(v.id);
+                    return (
+                      <button
+                        key={v.id}
+                        className={`venue-chip ${active ? 'active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => toggleVenueFilter(v.id)}
+                        title={`${v.name} • ${v.address} (${v.distanceMiles} mi from Ward 1)`}
+                      >
+                        <span className="dot" style={{ backgroundColor: v.color }} />
+                        {v.shortName}
+                        <span className="count">{venueCounts[v.id] || 0}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         )}
+        </div>
 
         <div className="filter-summary">
           <span>
@@ -1292,11 +1493,11 @@ export default function App() {
                       {visibleBadges.map((ev) => (
                         <span
                           key={ev.id}
-                          className={`event-badge ${matchById.get(ev.id)?.kind === 'exact' ? 'is-favorite' : ''}`}
+                          className={`event-badge ${strongMatchById.get(ev.id)?.kind === 'exact' ? 'is-favorite' : ''}`}
                           style={{ borderLeftColor: ev.venueColor }}
                         >
                           <span className="event-badge-artist">
-                            {matchById.has(ev.id) && <Sparkles size={9} className="badge-spark" />}
+                            {strongMatchById.has(ev.id) && <Sparkles size={9} className="badge-spark" />}
                             {ev.headliner}
                           </span>
                           <span className="event-badge-venue">{ev.venueShort}</span>
@@ -1351,7 +1552,7 @@ export default function App() {
                           ev={ev}
                           previewStatus={preview?.id === ev.id ? preview.status : 'idle'}
                           embedOpen={activeSpotifyEmbed === ev.id}
-                          match={matchById.get(ev.id)}
+                          match={strongMatchById.get(ev.id)}
                           {...cardProps}
                         />
                       ))}
@@ -1510,7 +1711,7 @@ export default function App() {
                   ev={ev}
                   previewStatus={preview?.id === ev.id ? preview.status : 'idle'}
                   embedOpen={activeSpotifyEmbed === ev.id}
-                  match={matchById.get(ev.id)}
+                  match={strongMatchById.get(ev.id)}
                   {...cardProps}
                 />
               ))

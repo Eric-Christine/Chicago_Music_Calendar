@@ -502,6 +502,7 @@ export interface ScorableEvent {
   support: string[];
   spotifyArtistId: string | null;
   genre: string;
+  genreIsVenueDefault?: boolean;
   artistFans?: number | null;
 }
 
@@ -597,8 +598,9 @@ export function scoreEventForUser(ev: ScorableEvent, index: TasteIndex): Recomme
     }
   }
 
-  // 4. Genre taste match (only when topGenres are populated from Spotify)
-  if (topFamilyRank.size > 0) {
+  // 4. Genre taste match (only when topGenres are populated from Spotify). A room's default genre
+  // says nothing about tonight's act, so those shows don't qualify.
+  if (topFamilyRank.size > 0 && !ev.genreIsVenueDefault) {
     const evFamilies = genreFamilyIds(ev.genre).filter((id) => id !== OTHER_GENRE.id);
     let bestRank = Infinity;
     let bestFamId: string | null = null;

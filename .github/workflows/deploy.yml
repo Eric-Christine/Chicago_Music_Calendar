@@ -30,6 +30,15 @@ jobs:
 
       - run: npm ci
 
+      # The live snapshot is newer than the committed one, so it's the better fallback for any
+      # venue site that is down during this run
+      - name: Start from the snapshot that is live now
+        continue-on-error: true
+        run: |
+          curl -fsSL --max-time 30 "https://eric-christine.github.io/Chicago_Music_Calendar/events_snapshot.json?run=${{ github.run_id }}" -o /tmp/live.json
+          node -e "if (!(JSON.parse(require('fs').readFileSync('/tmp/live.json','utf8')).events?.length > 0)) process.exit(1)"
+          cp /tmp/live.json public/events_snapshot.json
+
       - name: Scrape latest events
         continue-on-error: true
         run: npm run sync

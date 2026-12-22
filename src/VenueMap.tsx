@@ -15,6 +15,17 @@ import {
 } from 'lucide-react';
 import type { MusicEvent, Venue } from './App';
 
+const AREA_COLORS: Record<string, string> = {
+  'Salt Shed / Elston': '#f97316',
+  'Milwaukee Ave Corridor': '#10b981',
+  'West Town / Fulton': '#ec4899',
+  'Radius / Pilsen / South': '#a78bfa',
+  'North Side / Lakeview': '#3b82f6',
+  'Downtown / Loop': '#facc15',
+  'Evanston / Berwyn': '#22d3ee',
+};
+const areaColor = (v: Venue) => AREA_COLORS[v.corridor] || v.color;
+
 interface VenueMapProps {
   venues: Venue[];
   wardCenter: {
@@ -195,6 +206,11 @@ export function VenueMap({
       setFocusedVenueId(null);
     });
 
+    // Venue names only fit once the map is zoomed in; below that they pile up.
+    const syncNames = () =>
+      map.getContainer().classList.toggle('show-venue-names', map.getZoom() >= 13);
+    map.on('zoomend', syncNames);
+
     mapRef.current = map;
 
     // Ensure proper tile sizing if container settles after layout
@@ -308,7 +324,7 @@ export function VenueMap({
         html: `
           <span
             class="map-venue-pin ${isSelected ? 'is-selected' : ''} ${isFocused ? 'is-focused' : ''} ${hasShowOnDay ? 'has-today' : ''}"
-            style="--pin-color:${v.color};width:${size}px;height:${size}px;"
+            style="--pin-color:${areaColor(v)};width:${size}px;height:${size}px;"
           ></span>
           <span class="map-venue-tag ${basemap === 'streets' ? 'light' : ''} ${isSelected || isFocused ? 'is-active' : ''}">
             ${escapeHtml(v.shortName)}
@@ -338,6 +354,7 @@ export function VenueMap({
       });
 
       marker.addTo(layer);
+      marker.getElement()?.setAttribute('aria-label', `${v.name}, ${count} ${count === 1 ? 'show' : 'shows'}`);
     }
 
     if (!hasFittedRef.current && venues.length > 0) {
@@ -403,11 +420,11 @@ export function VenueMap({
         {focusedVenue && (
           <div
             className="map-venue-card"
-            style={{ '--venue-color': focusedVenue.color } as React.CSSProperties}
+            style={{ '--venue-color': areaColor(focusedVenue) } as React.CSSProperties}
           >
             <div className="map-venue-card-head">
               <div className="map-venue-card-title">
-                <span className="dot" style={{ backgroundColor: focusedVenue.color }} />
+                <span className="dot" style={{ backgroundColor: areaColor(focusedVenue) }} />
                 <div>
                   <h4>{focusedVenue.name}</h4>
                   <p>
@@ -487,21 +504,11 @@ export function VenueMap({
         <span className="map-legend-item">
           <span className="map-legend-ward" /> Ward 1 Center
         </span>
-        <span className="map-legend-item">
-          <span className="dot" style={{ backgroundColor: '#f97316' }} /> Salt Shed / Elston
-        </span>
-        <span className="map-legend-item">
-          <span className="dot" style={{ backgroundColor: '#10b981' }} /> Milwaukee Ave
-        </span>
-        <span className="map-legend-item">
-          <span className="dot" style={{ backgroundColor: '#ec4899' }} /> West Town / Fulton
-        </span>
-        <span className="map-legend-item">
-          <span className="dot" style={{ backgroundColor: '#8b5cf6' }} /> Pilsen / South
-        </span>
-        <span className="map-legend-item">
-          <span className="dot" style={{ backgroundColor: '#3b82f6' }} /> North Side / Lakefront
-        </span>
+        {Object.entries(AREA_COLORS).map(([area, color]) => (
+          <span className="map-legend-item" key={area}>
+            <span className="dot" style={{ backgroundColor: color }} /> {area}
+          </span>
+        ))}
       </div>
     </div>
   );

@@ -12,15 +12,6 @@ interface VenueListModalProps {
   onClose: () => void;
 }
 
-const CORRIDOR_ORDER = [
-  'ALL',
-  'Salt Shed / Elston',
-  'Milwaukee Ave Corridor',
-  'Radius / Pilsen / South',
-  'West Town / Fulton',
-  'North Side / Lakeview',
-];
-
 export function VenueListModal({
   venues,
   initialList,
@@ -35,6 +26,8 @@ export function VenueListModal({
   );
   const [corridor, setCorridor] = useState<string>('ALL');
   const [query, setQuery] = useState('');
+
+  const corridorOptions = useMemo(() => ['ALL', ...new Set(venues.map((v) => v.corridor))], [venues]);
 
   const visibleVenues = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -114,7 +107,7 @@ export function VenueListModal({
           </div>
 
           <div className="chip-row modal-corridors">
-            {CORRIDOR_ORDER.map((c) => (
+            {corridorOptions.map((c) => (
               <button
                 type="button"
                 key={c}

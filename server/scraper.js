@@ -2,153 +2,71 @@ import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { VENUES, WARD_1_CENTER } from './venues.js';
+import { DIRECT_SOURCES, VENUE_DEFAULT_GENRE_SOURCES } from './sources.js';
+import {
+  cleanArtistName,
+  decodeEntities,
+  format24To12,
+  getTwelveMonthHorizon,
+  nameKey,
+  normalizeAge,
+  normalizeDateString,
+  normalizeTime,
+  showTimeFrom,
+} from './util.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CACHE_FILE = path.join(__dirname, 'events_cache.json');
+const TM_SOURCE = 'Ticketmaster / TicketWeb';
 const ARTIST_CACHE_FILE = path.join(__dirname, 'artist_cache.json');
 
-const MONTHS = {
-  jan: '01', january: '01',
-  feb: '02', february: '02',
-  mar: '03', march: '03',
-  apr: '04', april: '04',
-  may: '05',
-  jun: '06', june: '06',
-  jul: '07', july: '07',
-  aug: '08', august: '08',
-  sep: '09', sept: '09', september: '09',
-  oct: '10', october: '10',
-  nov: '11', november: '11',
-  dec: '12', december: '12',
-};
-
-function decodeEntities(str) {
-  if (!str) return '';
-  return str
-    .replace(/&amp;/g, '&')
-    .replace(/&#038;/g, '&')
-    .replace(/&#8211;/g, '–')
-    .replace(/&#8212;/g, '—')
-    .replace(/&#8217;/g, "'")
-    .replace(/&#039;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function getChicagoToday() {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
-}
-
-function getTwelveMonthHorizon() {
-  const now = new Date();
-  const end = new Date(now);
-  end.setFullYear(end.getFullYear() + 1);
-  return {
-    startDate: getChicagoToday(),
-    endDate: end.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }),
-    startIso: now.toISOString().split('.')[0] + 'Z',
-    endIso: end.toISOString().split('.')[0] + 'Z',
-  };
-}
-
-export function normalizeDateString(raw, referenceDate = getChicagoToday()) {
-  if (!raw) return null;
-  const clean = raw.replace(/\s+/g, ' ').trim();
-
-  const isoMatch = clean.match(/(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
-
-  const urlDateMatch = clean.match(/(\d{2})-(\d{2})-(\d{4})/);
-  if (urlDateMatch) return `${urlDateMatch[3]}-${urlDateMatch[1]}-${urlDateMatch[2]}`;
-
-  const mMatch = clean.match(/([A-Za-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?/);
-  if (mMatch) {
-    const mKey = mMatch[1].toLowerCase().slice(0, 3);
-    const month = MONTHS[mKey];
-    if (month) {
-      const day = String(mMatch[2]).padStart(2, '0');
-      const refYear = Number(referenceDate.slice(0, 4));
-      let year = mMatch[3] ? Number(mMatch[3]) : refYear;
-      if (!mMatch[3]) {
-        // Without an explicit year, any date more than 3 days before today belongs to next year
-        const candidate = `${year}-${month}-${day}`;
-        const cutoff = new Date(`${referenceDate}T12:00:00Z`);
-        cutoff.setUTCDate(cutoff.getUTCDate() - 3);
-        const cutoffStr = cutoff.toISOString().slice(0, 10);
-        if (candidate < cutoffStr) {
-          year = refYear + 1;
-        }
-      }
-      return `${year}-${month}-${day}`;
-    }
-  }
-  return null;
-}
-
-export function cleanArtistName(title) {
-  if (!title) return '';
-  return decodeEntities(title)
-    .replace(/\s*[-–—:]\s*.*(tour|presents|live|anniversary|album|benefit|night|experience|w\/|with|feat).*$/i, '')
-    .replace(/\s*\((18\+|21\+|17\+|all ages|sold out|rescheduled|late show|early show).*?\)/gi, '')
-    .replace(/\s*-\s*Ages\s*\d+\+/gi, '')
-    .replace(/^(Audiotree Presents|Riot Fest Presents|React Presents|Empty Bottle Presents|Collectiv Presents|1833 Presents|Kickstand Productions Presents)\s*[:\-–]?\s*/i, '')
-    .split(/\s+(?:w\/|with|feat\.|featuring|\/|\+)\s+/i)[0]
-    .trim();
-}
-
-function format24To12(timeStr) {
-  const [hStr, mStr] = timeStr.split(':');
-  let h = parseInt(hStr, 10);
-  const ampm = h >= 12 ? 'PM' : 'AM';
-  h = h % 12 || 12;
-  return `${h}:${mStr} ${ampm}`;
-}
-
 // 1. Ticketmaster & TicketWeb Discovery API (paginated across the next 12 months)
-async function fetchTicketmasterEvents() {
-  const events = [];
-  const { startIso, endIso } = getTwelveMonthHorizon();
-  const keyGroups = {};
-  for (const v of VENUES) {
-    if (v.tmVenueIds?.length && v.tmApiKey) {
-      if (!keyGroups[v.tmApiKey]) keyGroups[v.tmApiKey] = [];
-      for (const vid of v.tmVenueIds) {
-        keyGroups[v.tmApiKey].push({ venue: v, tmId: vid });
-      }
-    }
+// Ticketmaster answers a venueId query with events filed under other ids for the same room, so
+// ids in the response can't be trusted to identify a venue. One request per venue keeps every
+// show attributed to the venue that was asked for.
+async function tmPage(url) {
+  for (let attempt = 0; ; attempt += 1) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(25_000) }).catch((err) => ({ ok: false, status: err.message }));
+    if (res.ok) return res.json();
+    if (attempt >= 3) throw new Error(`Ticketmaster ${res.status}`);
+    await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
   }
+}
 
-  for (const [apiKey, list] of Object.entries(keyGroups)) {
-    // Smaller chunks + pagination ensure no busy venue truncates before the 12-month horizon
-    const chunkSize = 4;
-    for (let i = 0; i < list.length; i += chunkSize) {
-      const slice = list.slice(i, i + chunkSize);
-      const venueIdsParam = slice.map((s) => s.tmId).join(',');
-      let page = 0;
-      let totalPages = 1;
+async function fetchTicketmasterEvents(failedVenueIds) {
+  const events = [];
+  const claimed = new Map(); // Ticketmaster event id -> index in events
+  const { startIso, endIso } = getTwelveMonthHorizon();
 
+  for (const venue of VENUES) {
+    if (!venue.tmVenueIds?.length) continue;
+    if (!venue.tmApiKey) {
+      failedVenueIds.add(venue.id);
+      continue;
+    }
+    let page = 0;
+    let totalPages = 1;
       while (page < totalPages && page < 5) {
-        const url = `https://app.ticketmaster.com/discovery/v2/events.json?apikey=${apiKey}&venueId=${venueIdsParam}&startDateTime=${encodeURIComponent(startIso)}&endDateTime=${encodeURIComponent(endIso)}&size=200&page=${page}&sort=date,asc`;
+        const url = `https://app.ticketmaster.com/discovery/v2/events.json?apikey=${venue.tmApiKey}&venueId=${venue.tmVenueIds.join(',')}&startDateTime=${encodeURIComponent(startIso)}&endDateTime=${encodeURIComponent(endIso)}&size=200&page=${page}&sort=date,asc`;
         try {
-          if (i > 0 || page > 0) await new Promise((r) => setTimeout(r, 220));
-          const res = await fetch(url);
-          if (!res.ok) break;
-          const data = await res.json();
+          await new Promise((r) => setTimeout(r, 220));
+          const data = await tmPage(url);
           totalPages = Math.min(data.page?.totalPages || 1, 5);
           const rawEvents = data._embedded?.events || [];
           if (rawEvents.length === 0) break;
 
           for (const ev of rawEvents) {
             if (ev.dates?.status?.code === 'cancelled') continue;
-            const tmVenueId = ev._embedded?.venues?.[0]?.id;
-            const matched = slice.find((s) => s.tmId === tmVenueId) || slice[0];
-            const venue = matched.venue;
+            const listedAt = ev._embedded?.venues?.[0];
+            // Two of our venues can share a building; the one that owns the listed id wins
+            const exact = venue.tmVenueIds.includes(listedAt?.id);
+            if (claimed.has(ev.id) && !exact) continue;
             const segmentName = ev.classifications?.[0]?.segment?.name;
-            if (venue.id === 'navy-pier' && segmentName && segmentName !== 'Music') continue;
+            // Arenas and theaters also list sports, tours and stage shows
+            const unlabeled = !segmentName || segmentName === 'Undefined';
+            if (/^(sports|film)$/i.test(segmentName || '')) continue;
+            if (venue.tmSegments === 'music-only' && segmentName !== 'Music') continue;
+            if (venue.tmSegments === 'music' && segmentName !== 'Music' && !unlabeled) continue;
             const date = ev.dates?.start?.localDate;
             if (!date) continue;
 
@@ -181,44 +99,49 @@ async function fetchTicketmasterEvents() {
               ? `$${Math.round(priceRange.min)}${priceRange.max && priceRange.max !== priceRange.min ? `–$${Math.round(priceRange.max)}` : ''}`
               : null;
 
-            events.push({
+            const publicSale = ev.sales?.public?.startDateTime;
+            const notYetOnSale = publicSale && new Date(publicSale) > new Date();
+            const offsite = venue.tmOffsite?.[listedAt?.id];
+            const slot = claimed.get(ev.id) ?? events.length;
+            claimed.set(ev.id, slot);
+            events[slot] = {
               id: `tm-${ev.id}`,
               title: ev.name,
               headliner,
               support,
               date,
-              time: ev.dates?.start?.localTime ? format24To12(ev.dates.start.localTime) : '8:00 PM',
+              time: ev.dates?.start?.localTime && !ev.dates.start.timeTBA ? format24To12(ev.dates.start.localTime) : null,
               venueId: venue.id,
               venueName: venue.name,
               venueShort: venue.shortName,
               corridor: venue.corridor,
-              neighborhood: venue.neighborhood,
-              address: venue.address,
+              neighborhood: offsite ? `Off-site: ${offsite.name}` : venue.neighborhood,
+              address: offsite?.address || venue.address,
               distanceMiles: venue.distanceMiles,
-              lat: venue.lat,
-              lng: venue.lng,
+              lat: offsite?.lat ?? venue.lat,
+              lng: offsite?.lng ?? venue.lng,
               venueColor: venue.color,
               ticketUrl: ev.url || venue.website,
               imageUrl: imgObj?.url || null,
               genre,
               price: priceStr,
-              ageRestriction: ev.ageRestrictions?.legalAgeEnforced ? '21+' : '18+ / All Ages',
-              soldOut: ev.dates?.status?.code === 'offsale',
-              source: 'Ticketmaster / TicketWeb',
+              ageRestriction: normalizeAge(ev.name),
+              soldOut: ev.dates?.status?.code === 'offsale' && !notYetOnSale,
+              source: TM_SOURCE,
               spotifyUrl,
               spotifyArtistId,
               spotifyTrackUrl: null,
               previewAudioUrl: null,
               previewTrackTitle: null,
-            });
+            };
           }
           page += 1;
         } catch (err) {
-          console.error('TM fetch error:', err.message);
+          console.error(`Ticketmaster failed for ${venue.id}:`, err.message);
+          failedVenueIds.add(venue.id);
           break;
         }
       }
-    }
   }
   return events;
 }
@@ -382,7 +305,7 @@ async function scrapeRadiusDirect() {
         headliner,
         support,
         date,
-        time: timeRaw.replace(/^Doors\s*/i, '') || '9:00 PM',
+        time: normalizeTime(timeRaw),
         venueId: venue.id,
         venueName: venue.name,
         venueShort: venue.shortName,
@@ -463,7 +386,7 @@ async function scrapeLhStDirect() {
         headliner,
         support,
         date,
-        time: showTime || '8:00 PM',
+        time: normalizeTime(showTime),
         venueId: venue.id,
         venueName: venue.name,
         venueShort: venue.shortName,
@@ -532,7 +455,7 @@ async function scrapeConcordDirect() {
         headliner,
         support,
         date,
-        time: decodeEntities(doorsMatch?.[1]).replace(/Doors\s*@?\s*/i, '') || '8:00 PM',
+        time: normalizeTime(decodeEntities(doorsMatch?.[1])),
         venueId: venue.id,
         venueName: venue.name,
         venueShort: venue.shortName,
@@ -596,7 +519,7 @@ async function scrapeColesDirect() {
         headliner,
         support,
         date,
-        time: '9:00 PM',
+        time: showTimeFrom(decodeEntities(card.match(/<p class="evcard-time"[^>]*>([\s\S]*?)<\/p>/i)?.[1])),
         venueId: venue.id,
         venueName: venue.name,
         venueShort: venue.shortName,
@@ -689,76 +612,6 @@ async function scrapeWhistlerDirect() {
   return events;
 }
 
-// 8. Metro Chicago Direct HTML parser
-async function scrapeMetroDirect() {
-  const events = [];
-  const venue = VENUES.find((v) => v.id === 'metro');
-  if (!venue) return events;
-  try {
-    const res = await fetch('https://metrochicago.com/events/', {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-    });
-    const html = await res.text();
-    const cards = html.split(/class\s*=\s*"col-12 eventWrapper rhpSingleEvent/i).slice(1);
-
-    for (const card of cards) {
-      const dateMatch = card.match(/singleEventDate[^>]*>([\s\S]*?)<\/div>/i);
-      const titleMatch = card.match(/id\s*=\s*"eventTitle"[^>]*title="([^"]+)"/i);
-      const linkMatch = card.match(/id\s*=\s*"eventTitle"[^>]*href="([^"]+)"/i);
-      const imgMatch = card.match(/<img\s+src="([^"]+)"\s+class="eventListImage/i);
-      const supMatch = card.match(/id="evSubHead"[^>]*>([\s\S]*?)<\/h4>/i);
-
-      const title = decodeEntities(titleMatch?.[1]);
-      const date = normalizeDateString(decodeEntities(dateMatch?.[1]));
-      if (!title || !date) continue;
-
-      const headliner = cleanArtistName(title);
-      const supportText = decodeEntities(supMatch?.[1]);
-      const support = supportText
-        ? supportText
-            .replace(/^with\s+/i, '')
-            .split(/[,•\/]/)
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
-
-      events.push({
-        id: `metro-${date}-${headliner.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
-        title,
-        headliner,
-        support,
-        date,
-        time: '8:00 PM',
-        venueId: venue.id,
-        venueName: venue.name,
-        venueShort: venue.shortName,
-        corridor: venue.corridor,
-        neighborhood: venue.neighborhood,
-        address: venue.address,
-        distanceMiles: venue.distanceMiles,
-        lat: venue.lat,
-        lng: venue.lng,
-        venueColor: venue.color,
-        ticketUrl: linkMatch?.[1] || venue.website,
-        imageUrl: imgMatch?.[1] || null,
-        genre: 'Indie / Alternative / Rock',
-        price: null,
-        ageRestriction: '18+',
-        soldOut: card.toLowerCase().includes('sold out'),
-        source: 'Metro Direct',
-        spotifyUrl: `https://open.spotify.com/search/${encodeURIComponent(headliner)}`,
-        spotifyArtistId: null,
-        spotifyTrackUrl: null,
-        previewAudioUrl: null,
-        previewTrackTitle: null,
-      });
-    }
-  } catch (err) {
-    console.error('Metro scrape error:', err.message);
-  }
-  return events;
-}
-
 // 9. The Hideout Direct HTML parser
 async function scrapeHideoutDirect() {
   const events = [];
@@ -788,7 +641,7 @@ async function scrapeHideoutDirect() {
         headliner,
         support: [],
         date,
-        time: '8:00 PM',
+        time: null, // the listing page doesn't publish times
         venueId: venue.id,
         venueName: venue.name,
         venueShort: venue.shortName,
@@ -868,7 +721,7 @@ async function scrapeNavyPierDirect() {
             const timeMatch = barText.match(/(\d{1,2}(?::\d{2})?\s*(?:am|pm))/i);
             const time = timeMatch
               ? timeMatch[1].replace(/\s+/g, ' ').toUpperCase()
-              : '7:00 PM';
+              : null;
 
             const tixrMatch = html.match(/https?:\/\/[^"'\s]*tixr\.com\/groups\/navypiereventcenter\/events\/[^"'\s?&]+/i);
             const ticketUrl = tixrMatch ? decodeEntities(tixrMatch[0]) : it.link;
@@ -965,7 +818,7 @@ async function scrapeDoriansDirect() {
       const timeMatch =
         desc.match(/(?:show|live|music|set)\s*(?:at|@)?\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))/i) ||
         desc.match(/\b(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*(?:\$|free|cover|no\s+cover)/i);
-      let time = '8:00 PM';
+      let time = null;
       if (timeMatch) {
         const raw = timeMatch[1].replace(/\s+/g, '').toUpperCase();
         const tm = raw.match(/^(\d{1,2})(?::(\d{2}))?(AM|PM)$/);
@@ -1042,41 +895,130 @@ async function scrapeDoriansDirect() {
   return events;
 }
 
-function deduplicateEvents(allEvents) {
-  const GENERIC_GENRE = /^(other|live music|undefined|music)$/i;
-  const map = new Map();
-  for (const ev of allEvents) {
-    const normHead = ev.headliner.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14);
-    const key = `${ev.venueId}|${ev.date}|${normHead}`;
-    if (!map.has(key)) {
-      map.set(key, ev);
-    } else {
-      const existing = map.get(key);
-      if (!existing.previewAudioUrl && ev.previewAudioUrl) {
-        existing.previewAudioUrl = ev.previewAudioUrl;
-        existing.previewTrackTitle = ev.previewTrackTitle;
-      }
-      if (!existing.spotifyArtistId && ev.spotifyArtistId) {
-        existing.spotifyArtistId = ev.spotifyArtistId;
-        existing.spotifyUrl = ev.spotifyUrl;
-      }
-      if (!existing.imageUrl && ev.imageUrl) {
-        existing.imageUrl = ev.imageUrl;
-      }
-      if (!existing.price && ev.price) {
-        existing.price = ev.price;
-      }
-      if (GENERIC_GENRE.test(existing.genre || '') && ev.genre && !GENERIC_GENRE.test(ev.genre)) {
-        existing.genre = ev.genre;
-      }
-      if (existing.support.length === 0 && ev.support.length > 0) {
-        existing.support = ev.support;
-      }
-    }
+const GENERIC_GENRE = /^(other|live music|undefined|music)$/i;
+
+function minutesOf(time) {
+  const m = String(time || '').match(/^(\d+):(\d+) ([AP])M$/);
+  return m ? (Number(m[1]) % 12) * 60 + Number(m[2]) + (m[3] === 'P' ? 720 : 0) : 24 * 60;
+}
+
+// Titles carry venue boilerplate such as "(18 and Over with Valid Government ID)" or "*SOLD OUT*"
+const AGE_NOTE =
+  /\s*[-–]?\s*\((?=[^)]*(?:\d\d\s*(?:\+|and over)|all ages|minors|under 18|legal guardian))[^)]*\)|\s+-?\s*(?:ages?\s*)?\d\d\s*(?:\+|and over)\s*$/gi;
+const SOLD_OUT_NOTE = /^[\s*[(]*sold out[\s*\])!:-]*|[\s*[(]+sold out[\s*\])!]*$/i;
+
+function stripNotes(text) {
+  const clean = decodeEntities(text).replace(AGE_NOTE, '').replace(SOLD_OUT_NOTE, '').trim();
+  return clean || decodeEntities(text);
+}
+
+/** Brings every source's titles, times, ages and prices to one format. */
+export function polishEvent(ev) {
+  const title = stripNotes(ev.title);
+  let headliner = stripNotes(ev.headliner);
+  // "A Night With …" loses its artist when the title is split on "with"
+  if (/^(an? )?(night|evening|tribute|celebration)$/i.test(headliner)) headliner = title;
+  const price = /^\$0(\.00)?$/.test(ev.price || '')
+    ? 'Free'
+    : ev.price?.replace(/\$(\d+\.\d+)/g, (_, n) => `$${Math.round(Number(n))}`).replace(/\s+(to|-)\s+/, '–') || null;
+  return {
+    ...ev,
+    title,
+    headliner,
+    support: (ev.support || []).map(stripNotes).filter((s) => s && !/^tba\.?$/i.test(s)),
+    time: normalizeTime(ev.time),
+    ageRestriction: normalizeAge(ev.ageRestriction) || normalizeAge(ev.title),
+    price,
+    soldOut: ev.soldOut || SOLD_OUT_NOTE.test(decodeEntities(ev.title)),
+    genreIsVenueDefault: VENUE_DEFAULT_GENRE_SOURCES.has(ev.source) || undefined,
+    spotifyUrl: ev.spotifyUrl?.includes('/search/')
+      ? `https://open.spotify.com/search/${encodeURIComponent(headliner)}`
+      : ev.spotifyUrl,
+  };
+}
+
+function sameShow(a, b) {
+  const [ha, hb] = [nameKey(a.headliner), nameKey(b.headliner)];
+  if (ha === hb) return true;
+  if (Math.min(ha.length, hb.length) >= 5 && (ha.startsWith(hb) || hb.startsWith(ha))) return true;
+  // One source files the show under the act, the other under the party or tour name
+  if (a.source === b.source) return false;
+  const [ta, tb] = [nameKey(a.title), nameKey(b.title)];
+  let shared = 0;
+  while (shared < Math.min(ta.length, tb.length) && ta[shared] === tb[shared]) shared += 1;
+  if (shared >= 6 && a.time && a.time === b.time) return true;
+  return (hb.length >= 6 && nameKey(a.title).includes(hb)) || (ha.length >= 6 && nameKey(b.title).includes(ha));
+}
+
+function mergeInto(existing, ev) {
+  if (!existing.previewAudioUrl && ev.previewAudioUrl) {
+    existing.previewAudioUrl = ev.previewAudioUrl;
+    existing.previewTrackTitle = ev.previewTrackTitle;
   }
-  return Array.from(map.values()).sort(
-    (a, b) => a.date.localeCompare(b.date) || a.venueName.localeCompare(b.venueName)
-  );
+  if (!existing.spotifyArtistId && ev.spotifyArtistId) {
+    existing.spotifyArtistId = ev.spotifyArtistId;
+    existing.spotifyUrl = ev.spotifyUrl;
+  }
+  for (const field of ['imageUrl', 'price', 'time', 'ageRestriction']) {
+    if (!existing[field] && ev[field]) existing[field] = ev[field];
+  }
+  const weakGenre = (e) => GENERIC_GENRE.test(e.genre || '') || e.genreIsVenueDefault;
+  if ((GENERIC_GENRE.test(existing.genre || '') && !GENERIC_GENRE.test(ev.genre || '')) || (weakGenre(existing) && !weakGenre(ev))) {
+    existing.genre = ev.genre;
+    existing.genreIsVenueDefault = ev.genreIsVenueDefault;
+  }
+  if (existing.support.length === 0 && ev.support.length > 0) existing.support = ev.support;
+  existing.soldOut = existing.soldOut || ev.soldOut;
+}
+
+export function deduplicateEvents(allEvents) {
+  const byVenueDate = new Map();
+  for (const ev of allEvents) {
+    const key = `${ev.venueId}|${ev.date}`;
+    const shows = byVenueDate.get(key) || [];
+    const existing = shows.find((s) => sameShow(s, ev));
+    if (existing) mergeInto(existing, ev);
+    else shows.push(ev);
+    byVenueDate.set(key, shows);
+  }
+  return [...byVenueDate.values()]
+    .flat()
+    .sort((a, b) => a.date.localeCompare(b.date) || minutesOf(a.time) - minutesOf(b.time) || a.venueName.localeCompare(b.venueName));
+}
+
+// Venue calendars also list closures, private rentals, exhibits and add-ons, which aren't shows
+const NOT_A_SHOW =
+  /^(we are |we're )?closed\b|we are closed|private (event|rental|party)|\[private\]|pop-up box office|opening reception|^parking\b|parking pass|new years? eve package|^tbd\b/i;
+const MULTI_DAY_PASS = /\b((\d|two|three)[\s-]?day|weekend|quantum|festival|season)\b.*\bpass\b/i;
+
+// A weekly residency can be listed a year out; past this window it only buries one-off shows
+const RESIDENCY_MIN_DATES = 8;
+const RESIDENCY_WINDOW_DAYS = 60;
+
+export function dropNonShows(events) {
+  const shows = events.filter((ev) => !NOT_A_SHOW.test(ev.title) && !NOT_A_SHOW.test(ev.headliner));
+  const daysWithShows = new Set(shows.filter((e) => !MULTI_DAY_PASS.test(e.title)).map((e) => `${e.venueId}|${e.date}`));
+  const counts = new Map();
+  const seriesKey = (ev) => `${ev.venueId}|${nameKey(ev.title)}`;
+  for (const ev of shows) counts.set(seriesKey(ev), (counts.get(seriesKey(ev)) || 0) + 1);
+  const cutoff = new Date(Date.now() + RESIDENCY_WINDOW_DAYS * 864e5).toISOString().slice(0, 10);
+  return shows.filter((ev) => {
+    if (MULTI_DAY_PASS.test(ev.title) && daysWithShows.has(`${ev.venueId}|${ev.date}`)) return false;
+    return counts.get(seriesKey(ev)) < RESIDENCY_MIN_DATES || ev.date <= cutoff;
+  });
+}
+
+// When a source is down, keep showing what it last reported instead of emptying the venue,
+// but not for so long that cancelled shows linger
+const MAX_CARRY_DAYS = 5;
+
+export function carryOver(previous, results, failedTmVenueIds) {
+  if (!previous?.events) return [];
+  const failed = new Set(results.filter((r) => r.events.length === 0).map((r) => r.source));
+  return previous.events
+    .filter((ev) => failed.has(ev.source) || (ev.source === TM_SOURCE && failedTmVenueIds.has(ev.venueId)))
+    .map((ev) => ({ ...ev, carriedSince: ev.carriedSince || previous.lastSyncedAt }))
+    .filter((ev) => Date.now() - Date.parse(ev.carriedSince) < MAX_CARRY_DAYS * 864e5);
 }
 
 // Deezer allows 50 requests per 5 seconds; each artist lookup is two requests
@@ -1178,71 +1120,60 @@ async function enrichArtistsWithPreviews(events) {
   return events;
 }
 
+async function readPreviousPayload() {
+  for (const file of [CACHE_FILE, path.join(__dirname, '..', 'public', 'events_snapshot.json')]) {
+    try {
+      return JSON.parse(await fs.readFile(file, 'utf-8'));
+    } catch {
+      // Try the next copy
+    }
+  }
+  return null;
+}
+
 export async function syncAllChicagoMusicEvents() {
   const startedAt = new Date().toISOString();
-  const [
-    tmEvents,
-    diceEvents,
-    radiusEvents,
-    lhstEvents,
-    concordEvents,
-    colesEvents,
-    whistlerEvents,
-    metroEvents,
-    hideoutEvents,
-    navyPierEvents,
-    doriansEvents,
-  ] = await Promise.all([
-    fetchTicketmasterEvents(),
-    fetchDiceEvents(),
-    scrapeRadiusDirect(),
-    scrapeLhStDirect(),
-    scrapeConcordDirect(),
-    scrapeColesDirect(),
-    scrapeWhistlerDirect(),
-    scrapeMetroDirect(),
-    scrapeHideoutDirect(),
-    scrapeNavyPierDirect(),
-    scrapeDoriansDirect(),
-  ]);
+  const previous = await readPreviousPayload();
+  const failedTmVenueIds = new Set();
 
-  const rawTotal =
-    tmEvents.length +
-    diceEvents.length +
-    radiusEvents.length +
-    lhstEvents.length +
-    concordEvents.length +
-    colesEvents.length +
-    whistlerEvents.length +
-    metroEvents.length +
-    hideoutEvents.length +
-    navyPierEvents.length +
-    doriansEvents.length;
-
-  const deduped = deduplicateEvents([
-    ...tmEvents,
-    ...diceEvents,
-    ...radiusEvents,
-    ...lhstEvents,
-    ...concordEvents,
-    ...colesEvents,
-    ...whistlerEvents,
-    ...metroEvents,
-    ...hideoutEvents,
-    ...navyPierEvents,
-    ...doriansEvents,
-  ]);
-
-  // Venue calendars also list closures and private rentals, which aren't shows
-  const NOT_A_SHOW = /^closed\b|private (event|rental|party)|\[private\]|pop-up box office/i;
-  const { startDate, endDate } = getTwelveMonthHorizon();
-  const shows = deduped.filter(
-    (ev) =>
-      !NOT_A_SHOW.test(ev.title) &&
-      !NOT_A_SHOW.test(ev.headliner) &&
-      ev.date >= startDate &&
-      ev.date <= endDate
+  // Earlier sources win when two list the same show, so ticketing feeds go first
+  const sources = [
+    { source: TM_SOURCE, load: () => fetchTicketmasterEvents(failedTmVenueIds) },
+    { source: 'DICE.fm', load: fetchDiceEvents },
+    { source: 'Radius Direct / AXS', load: scrapeRadiusDirect },
+    { source: 'Audiotree / LH+ST Direct', load: scrapeLhStDirect },
+    { source: 'Concord Direct', load: scrapeConcordDirect },
+    { source: "Cole's Bar Direct", load: scrapeColesDirect },
+    { source: 'The Whistler Direct', load: scrapeWhistlerDirect },
+    { source: 'The Hideout Direct', load: scrapeHideoutDirect },
+    { source: 'Navy Pier Direct', load: scrapeNavyPierDirect },
+    { source: "Dorian's Direct", load: scrapeDoriansDirect },
+    ...DIRECT_SOURCES,
+  ];
+  const results = await Promise.all(
+    sources.map(async ({ source, load }) => {
+      try {
+        return { source, events: await load() };
+      } catch (err) {
+        console.error(`${source} failed:`, err.message);
+        return { source, events: [] };
+      }
+    })
   );
+
+  const carried = carryOver(previous, results, failedTmVenueIds);
+  const emptySources = results.filter((r) => r.events.length === 0).map((r) => r.source);
+  if (emptySources.length || failedTmVenueIds.size) {
+    console.warn(
+      `Sources with no data: ${[...emptySources, ...[...failedTmVenueIds].map((id) => `Ticketmaster/${id}`)].join(', ')}; kept ${carried.length} earlier listings.`
+    );
+  }
+
+  const { startDate, endDate } = getTwelveMonthHorizon();
+  const polished = [...results.flatMap((r) => r.events), ...carried]
+    .filter((ev) => ev.date >= startDate && ev.date <= endDate)
+    .map(polishEvent);
+  const shows = dropNonShows(deduplicateEvents(polished));
 
   const enriched = await enrichArtistsWithPreviews(shows);
 
@@ -1252,22 +1183,12 @@ export async function syncAllChicagoMusicEvents() {
     horizon: { startDate, endDate, months: 12 },
     wardCenter: WARD_1_CENTER,
     sourceBreakdown: {
-      ticketmasterAndTicketWeb: tmEvents.length,
-      diceFm: diceEvents.length,
-      radiusDirect: radiusEvents.length,
-      lincolnHallSchubasDirect: lhstEvents.length,
-      concordDirect: concordEvents.length,
-      colesBarDirect: colesEvents.length,
-      whistlerDirect: whistlerEvents.length,
-      metroDirect: metroEvents.length,
-      hideoutDirect: hideoutEvents.length,
-      navyPierDirect: navyPierEvents.length,
-      doriansDirect: doriansEvents.length,
-      rawTotal,
+      ...Object.fromEntries(results.map((r) => [r.source, r.events.length])),
+      carriedOver: carried.length,
       uniqueEvents: enriched.length,
     },
     // Ticketmaster keys stay server-side; the payload is published as a static snapshot
-    venues: VENUES.map(({ tmApiKey, ...venue }) => venue),
+    venues: VENUES.map(({ tmApiKey, tmOffsite, ...venue }) => venue),
     events: enriched,
   };
 
