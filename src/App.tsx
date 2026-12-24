@@ -54,7 +54,7 @@ export interface Venue {
   address: string;
   lat: number;
   lng: number;
-  capacity: number;
+  capacity?: number;
   color: string;
   website: string;
   distanceMiles: number;
@@ -1742,7 +1742,7 @@ export default function App() {
       )}
 
       <footer className="site-footer">
-        Listings pulled from Ticketmaster, TicketWeb, DICE and venue sites. Check the venue before you
+        Listings pulled from Ticketmaster, TicketWeb, DICE, <a href="https://do312.com" target="_blank" rel="noreferrer">Do312</a> and venue sites. Check the venue before you
         head out.
       </footer>
     </div>

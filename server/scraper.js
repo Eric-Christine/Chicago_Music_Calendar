@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { VENUES, WARD_1_CENTER } from './venues.js';
 import { DIRECT_SOURCES, VENUE_DEFAULT_GENRE_SOURCES } from './sources.js';
+import { DO312_SOURCE, fetchDo312Events, needsArtistCheck, passesArtistCheck, reconcileDo312 } from './do312.js';
 import {
   cleanArtistName,
   decodeEntities,
@@ -1045,6 +1046,30 @@ export function dropMovedShows(events) {
     });
 }
 
+function moveTo(ev, venueId) {
+  const v = VENUES.find((venue) => venue.id === venueId);
+  Object.assign(ev, {
+    venueId: v.id,
+    venueName: v.name,
+    venueShort: v.shortName,
+    corridor: v.corridor,
+    neighborhood: v.neighborhood,
+    address: v.address,
+    distanceMiles: v.distanceMiles,
+    lat: v.lat,
+    lng: v.lng,
+    venueColor: v.color,
+  });
+}
+
+export function combineShows(polished) {
+  const isDo312 = (ev) => ev.source === DO312_SOURCE;
+  const settle = (events) => dropMovedShows(dropNonShows(deduplicateEvents(events)));
+  const known = settle(polished.filter((ev) => !isDo312(ev)));
+  const extra = reconcileDo312(known, dropNonShows(deduplicateEvents(polished.filter(isDo312))), { mergeInto, moveTo });
+  return deduplicateEvents([...known, ...extra]);
+}
+
 // When a source is down, keep showing what it last reported instead of emptying the venue,
 // but not for so long that cancelled shows linger
 const MAX_CARRY_DAYS = 5;
@@ -1111,7 +1136,8 @@ async function enrichArtistsWithPreviews(events) {
 
   const uncachedHeadliners = [
     ...new Set(
-      events
+      // Shows waiting on the artist check go first; the rest only gain a preview
+      [...events.filter(needsArtistCheck), ...events]
         .filter((e) => !e.previewAudioUrl && e.headliner && !artistCache[e.headliner.toLowerCase()])
         .map((e) => e.headliner)
     ),
@@ -1186,6 +1212,7 @@ export async function syncAllChicagoMusicEvents() {
     { source: 'Navy Pier Direct', load: scrapeNavyPierDirect },
     { source: "Dorian's Direct", load: scrapeDoriansDirect },
     ...DIRECT_SOURCES,
+    { source: DO312_SOURCE, load: fetchDo312Events },
   ];
   const results = await Promise.all(
     sources.map(async ({ source, load }) => {
@@ -1210,9 +1237,9 @@ export async function syncAllChicagoMusicEvents() {
   const polished = [...results.flatMap((r) => r.events), ...carried]
     .filter((ev) => ev.date >= startDate && ev.date <= endDate)
     .map(polishEvent);
-  const shows = dropMovedShows(dropNonShows(deduplicateEvents(polished)));
+  const shows = combineShows(polished);
 
-  const enriched = await enrichArtistsWithPreviews(shows);
+  const enriched = (await enrichArtistsWithPreviews(shows)).filter(passesArtistCheck);
 
   const payload = {
     lastSyncedAt: new Date().toISOString(),

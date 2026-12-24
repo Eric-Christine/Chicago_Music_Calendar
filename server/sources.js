@@ -16,7 +16,7 @@ import {
 
 const venueById = new Map(VENUES.map((v) => [v.id, v]));
 
-function makeEvent(venueId, source, fields) {
+export function makeEvent(venueId, source, fields) {
   const venue = venueById.get(venueId);
   const headliner = fields.headliner || cleanArtistName(fields.title) || fields.title;
   return {
